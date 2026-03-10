@@ -62,12 +62,24 @@ class LinePixelViewer:
         self.img_array = np.array(Image.open(image_path).convert('RGB'))
         self.h, self.w = self.img_array.shape[:2]
 
+        # 표시용 다운샘플 이미지 생성 (draw_idle() 비용 감소)
+        _MAX_DISPLAY = 1280  # 표시용 최대 해상도 (긴 변 기준)
+        _scale = min(1.0, _MAX_DISPLAY / max(self.h, self.w))
+        if _scale < 1.0:
+            _dw = int(self.w * _scale)
+            _dh = int(self.h * _scale)
+            _pil = Image.fromarray(self.img_array).resize((_dw, _dh), Image.BILINEAR)
+            self._display_array = np.array(_pil)
+        else:
+            self._display_array = self.img_array
+
         # 직선 데이터: list of dict
         self.lines = []          # {p1, p2, label, color, pixels, artists}
         self._click_points = []  # 현재 클릭 중인 점들
         self._color_idx = 0
         self._preview_artist = None  # 미리보기 선
         self._last_motion_time = 0.0
+        self._last_scroll_time = 0.0
 
         self._build_ui()
         self._connect_events()
@@ -80,7 +92,11 @@ class LinePixelViewer:
         )
         plt.subplots_adjust(bottom=0.10)
 
-        self.im = self.ax.imshow(self.img_array, origin='upper')
+        self.im = self.ax.imshow(
+            self._display_array, origin='upper',
+            extent=[-0.5, self.w - 0.5, self.h - 0.5, -0.5],
+            interpolation='nearest',
+        )
         self.ax.set_title(
             '두 지점을 클릭하여 직선을 그으세요  |  오른쪽 클릭: 직선 삭제  |  휠: 확대/축소',
             fontsize=10
@@ -205,6 +221,19 @@ class LinePixelViewer:
     def _on_scroll(self, event):
         if event.inaxes != self.ax:
             return
+
+        # 툴바 Pan/Zoom 모드 활성화 시 이중 처리 방지
+        if self.fig.canvas.toolbar is not None:
+            mode = str(self.fig.canvas.toolbar.mode)
+            if mode in ('pan/zoom', 'zoom rect'):
+                return
+
+        # 16ms throttle (~60fps 제한)
+        now = time.time()
+        if now - self._last_scroll_time < 0.016:
+            return
+        self._last_scroll_time = now
+
         xdata, ydata = event.xdata, event.ydata
         factor = 0.8 if event.button == 'up' else 1.25
         xlim = self.ax.get_xlim()
