@@ -68,6 +68,7 @@ class LinePixelViewer:
         self._color_idx = 0
         self._preview_artist = None  # 미리보기 선
         self._last_motion_time = 0.0
+        self._last_scroll_time = 0.0
 
         self._build_ui()
         self._connect_events()
@@ -117,11 +118,37 @@ class LinePixelViewer:
         self.btn_save.label.set_color('white')
         self.btn_save.on_clicked(self._on_save)
 
+    # ── 뷰포트 crop → imshow 반영 (화질 유지, 렌더 비용 절감) ──────
+    def _update_imshow_viewport(self, _=None):
+        xlim = self.ax.get_xlim()
+        ylim = self.ax.get_ylim()
+
+        col0 = max(0, int(np.floor(min(xlim) + 0.5)))
+        col1 = min(self.w, int(np.ceil(max(xlim) + 0.5)))
+        row0 = max(0, int(np.floor(min(ylim) + 0.5)))
+        row1 = min(self.h, int(np.ceil(max(ylim) + 0.5)))
+
+        if col1 <= col0 or row1 <= row0:
+            return
+
+        crop = self.img_array[row0:row1, col0:col1]
+        self.im.set_data(crop)
+        self.im.set_extent([col0 - 0.5, col1 - 0.5, row1 - 0.5, row0 - 0.5])
+
     # ── 이벤트 연결 ────────────────────────────────────────────────
     def _connect_events(self):
         self.fig.canvas.mpl_connect('button_press_event', self._on_click)
         self.fig.canvas.mpl_connect('motion_notify_event', self._on_motion)
         self.fig.canvas.mpl_connect('scroll_event', self._on_scroll)
+
+        # ylim_changed만 연결: set_xlim → set_ylim 순으로 실행되므로
+        # ylim_changed 시점에 xlim+ylim 모두 최신값 → 1회 crop으로 충분
+        # toolbar pan/zoom도 동일 순서이므로 자동 대응됨
+        self.ax.callbacks.connect('ylim_changed', self._update_imshow_viewport)
+
+        # _build_ui의 set_xlim/set_ylim은 _connect_events 호출 전에 실행되므로
+        # 초기 crop을 명시적으로 1회 호출
+        self._update_imshow_viewport()
 
     # ── 클릭 처리 ──────────────────────────────────────────────────
     def _on_click(self, event):
@@ -205,6 +232,19 @@ class LinePixelViewer:
     def _on_scroll(self, event):
         if event.inaxes != self.ax:
             return
+
+        # 16ms throttle (~60fps 제한)
+        now = time.time()
+        if now - self._last_scroll_time < 0.016:
+            return
+        self._last_scroll_time = now
+
+        # 툴바 Pan/Zoom 활성화 시 무시 (toolbar가 직접 처리)
+        if self.fig.canvas.toolbar is not None:
+            mode = str(self.fig.canvas.toolbar.mode)
+            if mode in ('pan/zoom', 'zoom rect'):
+                return
+
         xdata, ydata = event.xdata, event.ydata
         factor = 0.8 if event.button == 'up' else 1.25
         xlim = self.ax.get_xlim()
